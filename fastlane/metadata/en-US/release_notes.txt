@@ -1,6 +1,3 @@
-What's New in Version 1.5.1:
+What's New in Version 1.5.2:
 
-- Smart Region Filtering: Available regions are now filtered per platform, showing only supported countries
-- Recent Regions: Your 5 most recently used regions appear at the top for quick access
-- Simplified Sorting: Streamlined sort options to title, release date, and TMDB rating
-- Bug Fix: Resolved a crash on iPad during app launch
+- New app icon
