@@ -5,10 +5,11 @@ Geometry measured from HONKI: ring box 35..990, ring width 11 px, tracking solve
 Light / dark / tinted appearances all use the same image, so the white background is kept.
 
 Usage:  python3 design/gen_app_icon.py [preview_dir]
-Needs:  Pillow, numpy.  Font: design/fonts/BarlowCondensed-Light.ttf (SIL OFL).
+Needs:  Pillow, numpy, scipy.  Font: design/fonts/BarlowCondensed-Light.ttf (SIL OFL).
 """
 import json, math, os, sys
 import numpy as np
+from scipy import ndimage
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,7 +21,8 @@ CONFIG = {'lines': ['WATCH', 'NEXT'], 'mode': 'equal', 'text': (255, 107, 107), 
 # ----------------------------------------------------------------------------
 
 S, SS = 1024, 4
-RING_BOX, RING_W = (35, 35, 990, 990), 11
+RING_BOX, RING_W = (35, 35, 990, 990), 11   # RING_W: HONKI reference ring, only used for layout
+STROKE_W = CONFIG.get('stroke_w', 12)    # drawn ring width AND every glyph stem, px at 1x
 C = S / 2
 R_IN = (990 - 35) / 2 - RING_W
 SIDE, GAP, MARGIN, HONKI_SIZE = 60, 0.32, 44, 379
@@ -59,7 +61,7 @@ def layout(sizes):
     for f in fonts:
         b = ink(f, "H"); caps.append((b[1], b[3] - b[1]))
     gap = GAP * min(c for _, c in caps); total = sum(c for _, c in caps) + gap * (len(LINES) - 1)
-    y = C * SS - total / 2; out = []
+    y = C * SS - total / 2 + CONFIG.get('dy', 0) * SS; out = []
     for t, f, s, (ct, cap) in zip(LINES, fonts, sizes, caps):
         it, l, r = metrics(t, f, TRACK * s * SS); w = r - l
         out.append((f, it, C * SS - w / 2 - l, y - ct, y, y + cap, C * SS - w / 2)); y += cap + gap
@@ -79,6 +81,7 @@ def corners_fit(sizes):
                for x in (l, 2 * C * SS - l) for y in (top, bot))
 
 def solve():
+    if 'sizes' in CONFIG: return list(CONFIG['sizes'])
     if CONFIG["mode"] == "equal":          # same size on every line, largest that fits the ring
         s = 60
         while corners_fit([s + 1] * len(LINES)) and s < 600: s += 1
@@ -90,6 +93,15 @@ def solve():
         g = side_gaps([s1, s2])
         if min(g) >= SIDE: return [s1, s2]
 
+def normalize_stroke(mask, stem_ss):
+    """Thin / thicken glyphs so the vertical stem is exactly STROKE_W (distance transform,
+    corners stay round). stem_ss = font's native stem at this size, measured on the letter I."""
+    m = np.asarray(mask) > 127
+    delta = (STROKE_W * SS - stem_ss) / 2.0
+    if abs(delta) < 0.5: return mask
+    out = ndimage.distance_transform_edt(~m) <= delta if delta > 0 else ndimage.distance_transform_edt(m) > -delta
+    return Image.fromarray((out * 255).astype("uint8"), "L")
+
 def ring_colour():
     r = CONFIG["ring"]
     if r["kind"] == "flat": return np.full((S, S, 3), r["rgb"], float)
@@ -100,13 +112,15 @@ def ring_colour():
 
 def render(sizes):
     m = Image.new("L", (S * SS, S * SS), 0)
-    ImageDraw.Draw(m).ellipse([v * SS for v in RING_BOX], outline=255, width=RING_W * SS)
+    ImageDraw.Draw(m).ellipse([v * SS for v in RING_BOX], outline=255, width=STROKE_W * SS)
     ring = np.array(m.resize((S, S), Image.LANCZOS), float)[..., None] / 255
-    tm = Image.new("L", (S * SS, S * SS), 0); d = ImageDraw.Draw(tm)
-    for f, it, x0, ty, *_ in layout(sizes):
+    txt = np.zeros((S, S, 1))
+    for (f, it, x0, ty, *_), sz in zip(layout(sizes), sizes):
+        tm = Image.new("L", (S * SS, S * SS), 0); d = ImageDraw.Draw(tm)
         for ch, x in it:
             if ch != " ": d.text((x0 + x, ty), ch, font=f, fill=255)
-    txt = np.array(tm.resize((S, S), Image.LANCZOS), float)[..., None] / 255
+        b = ink(f, "I"); tm = normalize_stroke(tm, b[2] - b[0])
+        txt = np.maximum(txt, np.array(tm.resize((S, S), Image.LANCZOS), float)[..., None] / 255)
     img = 255. * (1 - ring) + ring_colour() * ring
     img = img * (1 - txt) + np.array(CONFIG["text"], float) * txt
     return Image.fromarray(np.clip(img + .5, 0, 255).astype("uint8"), "RGB")
@@ -119,7 +133,8 @@ def main():
         (icon if px == 1024 else icon.resize((px, px), Image.LANCZOS)).save(os.path.join(out, name))
     for extra in CONFIG.get("copies", []):
         px = extra["px"]; (icon if px == 1024 else icon.resize((px, px), Image.LANCZOS)).save(os.path.join(ROOT, extra["path"]))
-    icns = os.path.join(out, "AppIcon.icns"); icon.save(icns, sizes=[(p, p) for p in (16, 32, 64, 128, 256, 512, 1024)])
+    if CONFIG.get("icns", True):
+        icon.save(os.path.join(out, "AppIcon.icns"), sizes=[(p, p) for p in (16, 32, 64, 128, 256, 512, 1024)])
     for extra in CONFIG.get("icns_copies", []): icon.save(os.path.join(ROOT, extra), sizes=[(p, p) for p in (16, 32, 64, 128, 256, 512, 1024)])
     cj = os.path.join(out, "Contents.json"); data = json.load(open(cj))
     ios = CONFIG["ios_file"]; dark, tint = ios.replace(".png", "_dark.png"), ios.replace(".png", "_tinted.png")
